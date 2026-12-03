@@ -21,7 +21,7 @@ Variações: a contígua aceita as políticas `first`, `best` e `worst`, e a com
 ## Estrutura do repositório *(sugestão, a confirmar)*
 
 ```
-alocadisk/
+simalloc/
 ├── src/            código do simulador
 ├── setups/         arquivos de setup (inclui o caso de teste do enunciado)
 ├── tests/          testes com resultados esperados
