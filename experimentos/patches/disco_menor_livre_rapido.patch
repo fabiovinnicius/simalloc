@@ -1,0 +1,20 @@
+--- a/src/disco.c	2026-12-07 21:57:11.131759668 +0000
++++ b/src/disco.c	2026-12-07 21:57:11.139912996 +0000
+@@ -87,9 +87,16 @@
+ int disco_menor_livre(const Disco *d) {
+     int i;
+ 
+-    for (i = 0; i < d->num_blocos; i++)
++    /* Pula bytes inteiros ocupados (0xFF): mesmo resultado, ~8x menos passos. */
++    for (i = 0; i < d->num_blocos; ) {
++        if ((i & 7) == 0 && i + 8 <= d->num_blocos && d->bits[i >> 3] == 0xFF) {
++            i += 8;
++            continue;
++        }
+         if (!bit_get(d, i))
+             return i;
++        i++;
++    }
+     return -1;
+ }
+ 
