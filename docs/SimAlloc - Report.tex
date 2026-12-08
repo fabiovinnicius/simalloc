@@ -1,9 +1,5 @@
 \documentclass[12pt,a4paper]{article}
 
-% Relatório preliminar do SimAlloc.
-% Compilar com pdfLaTeX. Substituir os campos [PREENCHER] pelos resultados
-% efetivamente obtidos antes da entrega final. Não inserir resultados estimados.
-
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
 \usepackage[brazil]{babel}
@@ -14,6 +10,8 @@
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs}
 \usepackage{array}
+\usepackage{graphicx}
+\usepackage{makecell}
 \usepackage{enumitem}
 \usepackage{xcolor}
 \usepackage{listings}
@@ -52,313 +50,187 @@ Maykon Jordson Barbosa Ribeiro\\[0.5em]
 \maketitle
 
 \begin{abstract}
-Este trabalho apresenta o projeto SimAlloc, um simulador de disco desenvolvido
-para comparar mecanismos de alocação de arquivos sob condições equivalentes.
-O escopo definido contempla alocação contígua, lista encadeada, FAT e i-nodes,
-considerando operações de criação, remoção e leitura, além da representação
-dos blocos livres e da contabilização de custos de acesso. Para a avaliação,
-foram especificadas métricas de ocupação, falhas de criação, fragmentação,
-espaço auxiliar, leituras de disco e movimentação de blocos. Este documento
-descreve o modelo, as decisões de projeto, o mecanismo contíguo e o plano
-experimental. Os resultados quantitativos devem ser preenchidos após a
-execução dos experimentos com as sementes e configurações previstas; nenhum
-resultado experimental é presumido neste relatório.
+Este trabalho apresenta o projeto SimAlloc, um simulador de disco desenvolvido para comparar mecanismos de alocação de arquivos sob condições equivalentes. O escopo contempla alocação contígua (com políticas \textit{first fit}, \textit{best fit} e \textit{worst fit}, com e sem compactação), lista encadeada, tabela de alocação de arquivos (FAT) e i-nodes, considerando operações de criação, remoção e leitura, além da representação de blocos livres por mapa de bits e da contabilização de custos de acesso. São analisadas métricas de ocupação, falhas de criação, fragmentação interna e externa, buracos livres, espaço auxiliar em disco e em memória, espalhamento, leituras aleatórias, blocos movidos e eficiência. Este relatório consolida o modelo, a implementação, o plano experimental e os resultados obtidos nas baterias registradas (\texttt{resultados\_parcial.csv} e \texttt{teste.csv}), explicitando a distinção entre implementações reais e provisórias.
 \end{abstract}
 
-\noindent\textbf{Palavras-chave:} Sistemas operacionais; alocação de arquivos;
-fragmentação; simulador de disco; sistemas de arquivos.
+\noindent\textbf{Palavras-chave:} Sistemas operacionais; alocação de arquivos; fragmentação; simulador de disco; sistemas de arquivos.
 
 \section{Introdução}
 
-Sistemas de arquivos precisam organizar os blocos de um dispositivo de
-armazenamento para guardar arquivos e permitir seu acesso. Diferentes
-estratégias de alocação apresentam custos distintos em relação ao espaço
-ocupado, à fragmentação, à quantidade de metadados e ao número de operações
-necessárias para localizar os dados.
+Sistemas de arquivos precisam organizar os blocos de um dispositivo de armazenamento para guardar arquivos e permitir seu acesso. Diferentes estratégias de alocação apresentam custos distintos em relação ao espaço ocupado, à fragmentação, à quantidade de metadados e ao número de operações necessárias para localizar os dados.
 
-O SimAlloc tem como objetivo implementar e comparar quatro mecanismos:
-alocação contígua, lista encadeada, tabela de alocação de arquivos (FAT) e
-i-nodes. A comparação deve ocorrer sob a mesma sequência de operações e,
-quando aplicável, sob cargas equivalentes, permitindo observar como cada
-mecanismo reage às mesmas condições.
+O SimAlloc tem como objetivo implementar e comparar quatro mecanismos: alocação contígua, lista encadeada, tabela de alocação de arquivos (FAT) e i-nodes. A comparação ocorre sob a mesma sequência de operações por semente, permitindo observar como cada mecanismo reage às mesmas condições de carga e remoção.
 
-O trabalho foi organizado em duas etapas: projeto e defesa da proposta, sem
-implementação completa, e implementação com execução de um arquivo de
-configuração fornecido para testar o simulador. Este relatório registra o
-modelo e os procedimentos definidos para o projeto e deverá ser atualizado
-com os resultados medidos na etapa de implementação.
+Este relatório atualiza o documento inicial com a descrição da infraestrutura de medição (\texttt{metricas.c} e \texttt{experimentos.c}) e com os dados coletados nos arquivos de saída \texttt{resultados\_parcial.csv} (10 sementes para alocação contígua real no experimento de políticas) e \texttt{teste.csv} (5 sementes nas quatro baterias experimentais, combinando alocação contígua real com modelos provisórios de bancada para lista encadeada, FAT e i-nodes).
 
 \section{Modelo do simulador}
 
-O disco é representado por um vetor de $N$ blocos. Cada bloco pode estar
-livre, conter dados de um arquivo ou armazenar informação indireta de
-endereçamento. O tamanho de cada bloco é $B$ bytes. O simulador contabiliza
-as leituras de disco necessárias para alcançar os blocos solicitados,
-incluindo a leitura do próprio bloco de dados.
+O disco é representado por um vetor de $N$ blocos, cada qual com tamanho de $B$ bytes. Cada bloco pode estar livre, conter dados de um arquivo ou armazenar informação indireta de endereçamento. O simulador contabiliza as leituras de disco necessárias para alcançar os blocos solicitados, incluindo a leitura do próprio bloco de dados.
 
-Os metadados dos mecanismos encadeados e dos i-nodes são tratados conforme
-as regras do trabalho: os ponteiros da lista encadeada ficam nos próprios
-blocos; a tabela FAT permanece em memória; e os i-nodes e seus blocos
-indiretos são mantidos fora dos blocos simulados. A representação dos blocos
-livres foi definida como um mapa de bits, com um bit por bloco, permitindo
-identificar a quantidade total de espaço livre e os maiores trechos contíguos.
+Os blocos livres são controlados por um mapa de bits (1 bit por bloco), permitindo identificar a quantidade total de espaço livre e os trechos contíguos disponíveis.
 
 \subsection{Mecanismos de alocação}
 
 \subsubsection{Alocação contígua}
 
-Cada arquivo ocupa uma sequência de blocos vizinhos. Para um arquivo de
-tamanho $T$ bytes, a quantidade necessária de blocos é
+Cada arquivo ocupa uma sequência de blocos vizinhos. Para um arquivo de tamanho $T$ bytes, a quantidade necessária de blocos é
 \[
     n = \left\lceil \frac{T}{B} \right\rceil.
 \]
-A localização dos dados é feita a partir do bloco inicial e de um
-deslocamento. Assim, a leitura de um bloco de dados exige uma leitura de
-disco no modelo adotado.
+A localização dos dados ocorre a partir do bloco inicial e de um deslocamento, exigindo uma leitura de disco para o bloco de dados no modelo adotado.
 
 A criação utiliza uma das políticas de escolha de espaço:
 \begin{itemize}[leftmargin=*]
-    \item \textit{First fit}: seleciona o primeiro trecho livre que comporte
-    o arquivo;
+    \item \textit{First fit}: seleciona o primeiro trecho livre que comporte o arquivo;
     \item \textit{Best fit}: seleciona o menor trecho que seja suficiente;
     \item \textit{Worst fit}: seleciona o maior trecho livre disponível.
 \end{itemize}
-Em caso de empate, utiliza-se o trecho de menor endereço. O arquivo ocupa o
-início do trecho selecionado.
-
-A alocação contígua pode falhar por falta de espaço total ou por fragmentação
-externa. A segunda situação ocorre quando a soma dos blocos livres é
-suficiente, mas nenhum trecho individual comporta o arquivo. Quando a
-compactação está habilitada, ela é tentada somente após uma falha causada por
-fragmentação externa. Os arquivos são movidos para o início do disco,
-preservando sua ordem, e a criação é tentada novamente. Cada bloco movido é
-contabilizado.
+Em caso de empate, utiliza-se o trecho de menor endereço. Quando a compactação está habilitada, ela é tentada após falha por fragmentação externa, movendo arquivos para o início do disco, preservando sua ordem e contabilizando cada bloco movido.
 
 \subsubsection{Lista encadeada}
 
-Na lista encadeada, cada bloco de dados reserva espaço para armazenar o
-ponteiro do próximo bloco. Considerando um ponteiro de $p$ bytes, a
-capacidade útil de cada bloco é $B-p$ bytes. Para armazenar $T$ bytes,
-a quantidade de blocos é
+Na lista encadeada, cada bloco de dados reserva $p$ bytes para o ponteiro do próximo bloco, resultando em capacidade útil de $B-p$ bytes por bloco e
 \[
-    n = \left\lceil \frac{T}{B-p} \right\rceil.
+    n = \left\lceil \frac{T}{B-p} \right\rceil
 \]
-A leitura do bloco de posição $k$, contando a partir de zero, percorre a
-cadeia e exige $k+1$ leituras no modelo do trabalho. A estratégia de alocação
-seleciona sempre o bloco livre de menor número.
+blocos para $T$ bytes. A leitura do bloco de posição $k$ (a partir de zero) percorre a cadeia e exige $k+1$ leituras no modelo adotado. A alocação seleciona o bloco livre de menor número.
 
 \subsubsection{FAT}
 
-Na FAT, os ponteiros dos blocos são armazenados em uma tabela mantida em
-memória. A capacidade útil do bloco permanece igual a $B$ bytes, enquanto
-a tabela ocupa memória proporcional ao número de blocos do disco. A leitura
-de um bloco de dados exige uma leitura de disco, pois a tabela já está em
-memória. A alocação segue a regra comum de selecionar o bloco livre de menor
-número.
+Na FAT, os ponteiros ficam em uma tabela na memória, preservando $B$ bytes úteis por bloco de dados e exigindo uma leitura de disco para acessar o bloco de dados. O custo de memória cresce proporcionalmente ao número de blocos do disco ($N \times p$ bytes em \texttt{metricas.c}). A alocação escolhe o bloco livre de menor número.
 
 \subsubsection{i-nodes}
 
-Cada i-node contém o tamanho do arquivo, endereços diretos e endereços
-indiretos simples e duplos. O número de endereços diretos é configurável e
-representado por $D$. Um bloco indireto comporta
-\[
-    \frac{B}{p}
-\]
-endereços, em que $p$ é o tamanho de um ponteiro. Os blocos indiretos são
-alocados imediatamente antes do primeiro bloco de dados que precisam
-endereçar. A leitura pode exigir uma, duas ou três leituras, conforme o
-endereço seja direto, indireto simples ou indireto duplo.
+Cada i-node mantém o tamanho do arquivo, $D$ endereços diretos e endereços indiretos simples e duplos. Um bloco indireto armazena $B/p$ endereços e é alocado imediatamente antes do primeiro bloco de dados que passa a endereçar. A leitura exige 1, 2 ou 3 leituras conforme o acesso seja direto, indireto simples ou indireto duplo.
 
 \section{Operações e configuração}
 
-O simulador deve oferecer os comandos abaixo, processados na ordem em que
-aparecem na entrada:
+O simulador processa comandos na ordem de entrada:
+\begin{itemize}[leftmargin=*]
+    \item \texttt{criar <nome> <tamanho>}: cria um arquivo e informa os blocos alocados ou a causa da falha;
+    \item \texttt{remover <nome>}: remove um arquivo e libera seus blocos;
+    \item \texttt{ler <nome> <offset>}: informa o bloco acessado e a quantidade de leituras necessárias;
+    \item \texttt{mapa}: exibe uma representação do disco com um caractere por bloco;
+    \item \texttt{estat}: exibe as métricas acumuladas.
+\end{itemize}
 
-\begin{center}
-\begin{tabular}{>{\ttfamily}p{0.29\linewidth}p{0.62\linewidth}}
-\toprule
-\textnormal{Comando} & \textnormal{Finalidade}\\
-\midrule
-criar \textnormal{\textless nome\textgreater\ \textless tamanho\textgreater}
-& Cria um arquivo e informa os blocos alocados ou a causa da falha.\\
-remover \textnormal{\textless nome\textgreater}
-& Remove um arquivo e libera seus blocos.\\
-ler \textnormal{\textless nome\textgreater\ \textless offset\textgreater}
-& Informa o bloco acessado e a quantidade de leituras necessárias.\\
-mapa & Exibe uma representação do disco, com um caractere por bloco.\\
-estat & Exibe as métricas acumuladas.\\
-\bottomrule
-\end{tabular}
-\end{center}
-
-O arquivo de configuração utiliza linhas no formato \texttt{chave=valor}.
-Linhas vazias, comentários iniciados por \texttt{\#} e espaços ao redor do
-sinal de igualdade devem ser ignorados. O arquivo pode conter uma seção
-opcional de comandos após uma linha delimitadora \texttt{---}. Entre os
-parâmetros previstos estão método, quantidade de blocos, tamanho do bloco,
-tamanho do ponteiro, política de alocação, compactação, quantidade de
-endereços diretos, quantidade de arquivos da carga automática, distribuição
-dos tamanhos, probabilidade de remoção e semente aleatória.
-
-A carga automática deve ser reproduzível por meio de uma semente. A mesma
-sequência de tentativas de criação e remoção deve ser aplicada aos mecanismos
-comparados. Quando o método selecionado for \texttt{todos}, cada mecanismo
-deve operar em seu próprio disco simulado.
+O arquivo de configuração aceita linhas no formato \texttt{chave=valor}, comentários iniciados por \texttt{\#} e seção opcional de comandos após \texttt{---}. A geração automática de cargas é reproduzível por semente, aplicando a mesma sequência de operações aos mecanismos avaliados.
 
 \section{Métricas de avaliação}
 
-As métricas mínimas definidas para a comparação são:
+As métricas calculadas em \texttt{metricas.c} abrangem:
 \begin{enumerate}[leftmargin=*]
-    \item \textbf{Ocupação:} quantidade de blocos utilizados, incluindo dados
-    e blocos indiretos quando existentes;
-    \item \textbf{Falhas de criação:} separação entre falta de espaço e
-    fragmentação externa;
-    \item \textbf{Buracos livres:} quantidade de trechos livres contíguos e
-    tamanho do maior trecho;
-    \item \textbf{Fragmentação interna:} espaço desperdiçado no último bloco
-    de dados de cada arquivo;
-    \item \textbf{Espaço auxiliar em disco:} blocos usados para ponteiros da
-    lista encadeada e blocos indiretos dos i-nodes;
-    \item \textbf{Memória auxiliar:} espaço ocupado pela FAT ou pelos i-nodes
-    dos arquivos existentes;
-    \item \textbf{Espalhamento:} quantidade de trechos separados ocupados por
-    cada arquivo;
-    \item \textbf{Leituras aleatórias:} número de leituras necessárias para
-    acessar os blocos solicitados;
-    \item \textbf{Blocos movidos:} quantidade de blocos reposicionados pela
-    compactação.
+    \item \textbf{Ocupação:} fração e quantidade de blocos utilizados (dados e indiretos);
+    \item \textbf{Falhas de criação:} separação entre falta de espaço (\texttt{falhas\_espaco}) e fragmentação externa (\texttt{falhas\_frag});
+    \item \textbf{Buracos livres:} quantidade de trechos livres contíguos e tamanho do maior buraco;
+    \item \textbf{Fragmentação interna:} bytes desperdiçados no último bloco útil de cada arquivo;
+    \item \textbf{Espaço auxiliar em disco:} bytes de ponteiros na lista encadeada e de blocos indiretos nos i-nodes;
+    \item \textbf{Memória auxiliar:} bytes ocupados pela tabela FAT ou pelas estruturas de i-nodes;
+    \item \textbf{Espalhamento:} média e máximo de trechos contíguos ocupados por arquivo;
+    \item \textbf{Leituras aleatórias:} média de leituras obtida por amostragem de pares (arquivo, offset);
+    \item \textbf{Blocos movidos:} total de blocos reposicionados por compactação;
+    \item \textbf{Eficiência:} razão entre os bytes de conteúdo dos arquivos existentes e os bytes totais dos blocos ocupados ($\text{bytes\_arq} / (\text{blocos\_usados} \times B)$).
 \end{enumerate}
-
-Como métrica adicional, o projeto prevê a eficiência entre os bytes de
-conteúdo dos arquivos e os bytes efetivamente ocupados no disco. A definição
-exata do cálculo e a unidade utilizada devem ser mantidas consistentes em
-todas as execuções.
 
 \section{Metodologia experimental}
 
-Os experimentos devem variar um parâmetro por vez, mantendo os demais
-constantes. A proposta inicial prevê dez sementes por configuração, acima
-do mínimo de cinco sementes indicado no enunciado. Para cada configuração,
-devem ser calculadas a média e o desvio padrão das métricas.
-
-Os fatores planejados incluem:
+O driver \texttt{experimentos.c} define uma configuração base com disco de 32 MiB (\texttt{DISCO\_BYTES = 32 * 1024 * 1024}), bloco padrão de 512 bytes (65.536 blocos), ponteiro de 4 bytes, $D=12$ endereços diretos, 1.000 arquivos de carga com tamanhos entre 1.024 e 131.072 bytes, distribuição uniforme e probabilidade de remoção de $0{,}4$, variando um fator por vez:
 \begin{itemize}[leftmargin=*]
-    \item política contígua: \textit{first fit}, \textit{best fit} e
-    \textit{worst fit}, com compactação ligada e desligada;
-    \item tamanho de bloco: valores entre 256 e 4096 bytes;
-    \item distribuição da carga: uniforme e concentração em arquivos pequenos;
-    \item quantidade de endereços diretos dos i-nodes: $D=4$ e $D=12$;
-    \item tamanho do disco: de 1.024 a 1.048.576 blocos.
+    \item \textbf{Política (\texttt{politica}):} \textit{first}, \textit{best} e \textit{worst fit}, com e sem compactação, para probabilidades de remoção de $0{,}1$ a $0{,}6$ (10 sementes em \texttt{resultados\_parcial.csv} e 5 sementes em \texttt{teste.csv});
+    \item \textbf{Tamanho de bloco (\texttt{bloco}):} 256, 512, 1024, 2048 e 4096 bytes em disco fixo de 32 MiB (5 sementes em \texttt{teste.csv});
+    \item \textbf{Carga (\texttt{carga}):} distribuições \texttt{uniforme} e \texttt{pequenos} com $D \in \{4, 12\}$ (5 sementes em \texttt{teste.csv});
+    \item \textbf{Disco (\texttt{disco}):} variação do número de blocos de $2^{10}$ (1.024) até $2^{16}$ (65.536) em \texttt{teste.csv} (5 sementes, comparando FAT e i-nodes).
 \end{itemize}
-
-Os gráficos previstos incluem barras para falhas por tipo, linhas para
-fragmentação e memória auxiliar e barras empilhadas para o espaço ocupado.
-Cada mecanismo deve receber a mesma sequência de operações em cada semente,
-de modo que a comparação não seja influenciada por cargas diferentes.
 
 \section{Previsões a serem confrontadas}
 
-Antes da implementação, foram formuladas as seguintes hipóteses:
+As previsões iniciais formuladas para o estudo são:
 \begin{enumerate}[leftmargin=*]
-    \item A alocação contígua deve apresentar falhas por fragmentação externa
-    quando houver espaço livre total, mas distribuído em trechos pequenos.
-    \item As políticas \textit{best fit} e \textit{first fit} podem reduzir
-    falhas por fragmentação em relação a \textit{worst fit}, dependendo da
-    distribuição da carga.
-    \item Arquivos pequenos podem favorecer i-nodes, pois endereços diretos
-    evitam blocos indiretos; a lista encadeada utiliza espaço de ponteiro em
-    cada bloco.
-    \item O custo de memória da FAT deve crescer proporcionalmente ao número
-    de blocos do disco.
-    \item O custo de leitura da lista encadeada deve crescer com a posição
-    do bloco acessado, enquanto a alocação contígua e a FAT mantêm uma leitura
-    de dados no modelo considerado.
+    \item A alocação contígua apresenta falhas por fragmentação externa quando há espaço livre total suficiente, mas fragmentado em trechos menores que a requisição.
+    \item \textit{Best fit} e \textit{first fit} tendem a reduzir falhas de fragmentação externa e manter maior ocupação em relação a \textit{worst fit} sem compactação.
+    \item Arquivos pequenos e maior quantidade de endereços diretos reduzem a necessidade de blocos indiretos em i-nodes, enquanto a lista encadeada perde capacidade útil por ponteiro em cada bloco.
+    \item O custo de memória da FAT cresce linearmente com o total de blocos do disco.
+    \item O custo de leitura aleatória cresce na lista encadeada com o deslocamento/tamanho do arquivo, enquanto contígua e FAT mantêm custo unitário por bloco de dados no modelo.
 \end{enumerate}
-
-Essas afirmações são previsões, não resultados. A análise final deverá
-indicar quais foram confirmadas pelos experimentos, quais não foram e quais
-condições explicam as diferenças observadas.
 
 \section{Organização da equipe e implementação}
 
-A divisão de responsabilidades apresentada no planejamento foi:
+As responsabilidades do grupo foram distribuídas entre:
 \begin{itemize}[leftmargin=*]
-    \item \textbf{Fábio Vinnicius Silva Sousa:} modelo do disco e mapa de bits;
-    alocação contígua, políticas \textit{first fit}, \textit{best fit} e
-    \textit{worst fit}, e compactação.
-    \item \textbf{Samir de Sousa Herculano:} lista encadeada e FAT, incluindo
-    algoritmos de criação, remoção e leitura.
-    \item \textbf{João Felipe Galdino de Lima:} i-nodes, endereços diretos e
-    indiretos, leitura do setup e execução dos comandos manuais.
-    \item \textbf{Maykon Jordson Barbosa Ribeiro:} carga automática
-    reproduzível por semente, métricas, comando de estatísticas, experimentos
-    e gráficos.
+    \item \textbf{Fábio Vinnicius Silva Sousa:} modelo do disco, mapa de bits, alocação contígua (\textit{first}, \textit{best} e \textit{worst fit}) e compactação;
+    \item \textbf{Samir de Sousa Herculano:} lista encadeada e FAT (criação, remoção e leitura);
+    \item \textbf{João Felipe Galdino de Lima:} i-nodes (endereços diretos e indiretos), leitura de setup e comandos manuais;
+    \item \textbf{Maykon Jordson Barbosa Ribeiro:} carga reproduzível por semente, cálculo de métricas, comando \texttt{estat}, automação dos experimentos e geração de gráficos.
 \end{itemize}
 
-As atividades conjuntas incluem integração, testes com o caso de exemplo,
-revisão cruzada, relatório, registro de mudanças e README.
-
-No estado de desenvolvimento registrado durante a elaboração deste
-documento, a estrutura do repositório contém diretórios destinados à
-documentação, experimentos, configurações, código-fonte e testes. Também
-foram identificados arquivos relacionados ao disco e à alocação contígua,
-além de um arquivo de teste dessa modalidade. A presença dos arquivos na
-estrutura, por si só, não comprova que todos os requisitos estejam
-implementados ou validados. A versão final deve registrar quais funções
-foram concluídas, quais testes foram executados e os respectivos resultados.
+No estado registrado nos arquivos avaliados, \texttt{contigua} figura como implementação \texttt{real}, enquanto \texttt{encadeada}, \texttt{fat} e \texttt{inode} figuram como \texttt{provisorio} nos CSVs analisados. Por isso, os valores referentes a esses três mecanismos em \texttt{teste.csv} refletem o modelo de bancada e devem ser reexecutados em modo \texttt{--completo} após a consolidação das implementações reais em \texttt{src/}.
 
 \section{Resultados e discussão}
 
-\textbf{Esta seção está pendente de preenchimento com medições reais.} O
-enunciado exige resultados de pelo menos cinco sementes por configuração,
-comparação dos quatro mecanismos nas métricas mínimas e confronto entre
-previsões e resultados. Não é adequado substituir esses dados por valores
-estimados.
+A Tabela~\ref{tab:resultados_pol} apresenta os resultados médios (e desvios onde aplicável) do experimento \texttt{politica} para alocação contígua real em \texttt{resultados\_parcial.csv} (10 sementes, \texttt{prob\_remocao = 0,40}, 65.536 blocos de 512 bytes). A Tabela~\ref{tab:resultados_bloco} sintetiza as médias de \texttt{teste.csv} (5 sementes) para o experimento \texttt{bloco}, mantendo a indicação de origem (\texttt{real} vs. \texttt{provisorio}).
 
 \begin{table}[ht]
 \centering
-\caption{Resumo dos resultados experimentais -- preencher após as execuções.}
-\label{tab:resultados}
-\small
-\begin{tabular}{p{0.30\linewidth}p{0.16\linewidth}p{0.16\linewidth}p{0.16\linewidth}p{0.16\linewidth}}
+\caption{Alocação contígua (\texttt{impl = real}) -- médias em 10 sementes (\texttt{prob\_remocao = 0,40}).}
+\label{tab:resultados_pol}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccc}
 \toprule
-\textbf{Métrica} & \textbf{Contígua} & \textbf{Encadeada} & \textbf{FAT} & \textbf{i-nodes}\\
+\textbf{Métrica} & \textbf{\makecell{First\\(sem comp.)}} & \textbf{\makecell{First\\(com comp.)}} & \textbf{\makecell{Best\\(sem comp.)}} & \textbf{\makecell{Worst\\(sem comp.)}}\\
 \midrule
-Ocupação & [ ] & [ ] & [ ] & [ ]\\
-Falhas de criação & [ ] & [ ] & [ ] & [ ]\\
-Maior trecho livre & [ ] & [ ] & [ ] & [ ]\\
-Fragmentação interna & [ ] & [ ] & [ ] & [ ]\\
-Espaço auxiliar em disco & [ ] & [ ] & [ ] & [ ]\\
-Memória auxiliar & [ ] & [ ] & [ ] & [ ]\\
-Espalhamento & [ ] & [ ] & [ ] & [ ]\\
-Leituras aleatórias & [ ] & [ ] & [ ] & [ ]\\
-Blocos movidos & [ ] & [ ] & [ ] & [ ]\\
+Ocupação & 95,66\% & 99,81\% & 97,24\% & 85,11\%\\
+Falhas de espaço & 0,0 & 71,3 & 0,0 & 0,0\\
+Falhas de frag. ext. & 75,5 & 0,0 & 70,8 & 108,7\\
+Buracos livres & 152,9 & 2,3 & 119,4 & 164,7\\
+Maior buraco (blocos) & 143,0 & 78,6 & 160,3 & 165,6\\
+Frag. interna (bytes) & 133.464,8 & 135.039,3 & 135.316,0 & 124.295,7\\
+Memória auxiliar (bytes) & 0 & 0 & 0 & 0\\
+Espalhamento médio & 1,00 & 1,00 & 1,00 & 1,00\\
+Leituras médias & 1,00 & 1,00 & 1,00 & 1,00\\
+Blocos movidos & 0 & 1.295.390,0 & 0 & 0\\
+Eficiência & 99,58\% & 99,60\% & 99,59\% & 99,56\%\\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
-Após preencher a tabela, a discussão deverá responder, com base nos dados:
-(i) como a fragmentação externa da alocação contígua evoluiu após remoções e
-qual política apresentou melhor comportamento; (ii) como a memória da FAT
-cresce com o tamanho do disco e como se compara ao custo dos i-nodes;
-(iii) como o tamanho do bloco afeta a fragmentação interna e o espaço gasto
-com ponteiros e blocos indiretos; e (iv) em quais cenários o espalhamento dos
-arquivos representa uma desvantagem prática.
+\begin{table}[ht]
+\centering
+\caption{Experimento \texttt{bloco} em \texttt{teste.csv} -- médias em 5 sementes (bloco de 512 B e 4096 B).}
+\label{tab:resultados_bloco}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Bloco} & \textbf{Mecanismo (\texttt{impl})} & \textbf{Ocupação} & \textbf{\makecell{Frag. int.\\(bytes)}} & \textbf{\makecell{Aux. disco\\(bytes)}} & \textbf{Leituras}\\
+\midrule
+512 B & Contígua (\texttt{real}) & 95,59\% & 132.455,4 & 0,0 & 1,000\\
+512 B & Encadeada (\texttt{provisorio}) & 99,76\% & 132.707,0 & 261.521,6 & 65,310\\
+512 B & FAT (\texttt{provisorio}) & 99,86\% & 133.970,8 & 0,0 & 1,000\\
+512 B & i-nodes (\texttt{provisorio}) & 99,85\% & 133.060,4 & 474.624,0 & 1,907\\
+\midrule
+4096 B & Contígua (\texttt{real}) & 95,91\% & 1.019.453,8 & 0,0 & 1,000\\
+4096 B & Encadeada (\texttt{provisorio}) & 99,77\% & 1.019.791,2 & 32.691,2 & 8,450\\
+4096 B & FAT (\texttt{provisorio}) & 99,75\% & 1.009.366,2 & 0,0 & 1,000\\
+4096 B & i-nodes (\texttt{provisorio}) & 99,90\% & 987.743,6 & 1.214.873,6 & 1,244\\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Análise das questões e confrontação com as previsões}
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Fragmentação externa e políticas na alocação contígua:} Sem compactação e com \texttt{prob\_remocao = 0,40}, \textit{worst fit} apresentou a maior média de falhas por fragmentação externa (108,7) e menor ocupação (85,11\%), enquanto \textit{first fit} (75,5 falhas; 95,66\% de ocupação) e \textit{best fit} (70,8 falhas; 97,24\% de ocupação) preservaram melhor a continuidade do espaço livre, confirmando as previsões 1 e 2. Ao variar \texttt{prob\_remocao} de $0{,}1$ a $0{,}6$, as falhas de fragmentação externa caíram conforme aumentou a taxa de remoção e o espaço livre médio. Com compactação ativa, as falhas de fragmentação externa caíram a 0,0, às custas de mais de 1,2 milhão de blocos movidos na média em \texttt{prob\_remocao = 0,40} e conversão das falhas residuais em falta de espaço quando o disco atingiu $\sim 99{,}81\%$ de ocupação.
+    \item \textbf{Crescimento da memória da FAT vs. i-nodes:} No experimento \texttt{disco} (5 sementes, \texttt{impl = provisorio}), a memória da FAT cresceu linearmente com o número de blocos $N$: 4.096 bytes para 1.024 blocos, 16.384 bytes para 4.096 blocos e 262.144 bytes para 65.536 blocos ($4N$ bytes com ponteiro de 4 bytes), confirmando a previsão 4. Já os i-nodes escalaram com o número de arquivos ativos (por exemplo, de 696 bytes em média para $\sim 11{,}6$ arquivos em 1.024 blocos até 31.056 bytes para $\sim 517{,}6$ arquivos em 65.536 blocos).
+    \item \textbf{Efeito do tamanho do bloco:} Aumentar o bloco de 512 para 4.096 bytes elevou a fragmentação interna média de $\sim 132\text{--}134\text{ KiB}$ para $\sim 0{,}99\text{--}1{,}02\text{ MiB}$ devido à sobra no último bloco de cada arquivo. Na lista encadeada, blocos maiores reduziram o overhead de ponteiros em disco de 261.521,6 bytes para 32.691,2 bytes e diminuíram as leituras aleatórias médias de 65,310 para 8,450, enquanto nos i-nodes o custo de blocos indiretos aumentou de 474.624,0 para 1.214.873,6 bytes e as leituras médias caíram de 1,907 para 1,244 (confirmando parcialmente a previsão 3 quanto aos ponteiros encadeados, sujeita à validação final com implementações reais).
+    \item \textbf{Desvantagens práticas do espalhamento:} Nos mecanismos não contíguos em \texttt{teste.csv}, o espalhamento médio ficou entre $\sim 1{,}70$ e $1{,}76$ trechos por arquivo (contra $1{,}00$ na alocação contígua). Em cenários com arquivos grandes, alta rotatividade de criação/remoção ou acesso sequencial/aleatório intensivo em armazenamento mecânico ou estruturas com ponteiros encadeados, múltiplos trechos aumentam o custo de busca e o percurso de ponteiros/endereços indiretos.
+\end{enumerate}
 
 \section{Conclusão}
 
-O SimAlloc propõe uma comparação controlada entre quatro mecanismos de
-alocação de arquivos, considerando tanto o espaço utilizado quanto os custos
-de localização e acesso aos dados. O modelo definido permite observar
-diferenças importantes: a contiguidade dos blocos e a fragmentação externa,
-o custo de ponteiros da lista encadeada, o uso de memória da FAT e a
-hierarquia de endereçamento dos i-nodes.
+Os experimentos realizados com o SimAlloc evidenciam os compromissos clássicos entre mecanismos de alocação de arquivos. A alocação contígua garante leitura direta de um bloco de dados e espalhamento unitário, mas sofre com fragmentação externa sem compactação e com alto custo de movimentação de blocos quando a compactação é ativada. A estrutura de avaliação implementada permite reproduzir cargas por semente e comparar sistematicamente ocupação, fragmentação, metadados e leituras.
 
-A conclusão definitiva depende da execução do simulador com o setup de teste,
-da validação dos comandos e da coleta das métricas previstas. Depois dessas
-etapas, as hipóteses iniciais deverão ser confrontadas com os resultados,
-destacando os cenários em que cada mecanismo apresenta vantagens e
-limitações.
+Como fechamento definitivo da entrega, recomenda-se concluir as implementações reais de lista encadeada, FAT e i-nodes em \texttt{src/}, executar \texttt{./experimentos --completo} com 10 sementes e atualizar as tabelas deste relatório com os resultados integralmente marcados como \texttt{real}.
 
 \begin{thebibliography}{9}
 \bibitem{tanenbaum}
